@@ -1,0 +1,43 @@
+{
+  "substation_id": "hx-north-01",
+  "station_name": "城北一号换热站",
+  "limit_version": "v2026.winter.01",
+  "frames": [
+    {
+      "event": "telemetry",
+      "id": "seq-1001",
+      "data_lines": [
+        "{\"station\": \"城北一号换热站\", \"seq\": 1, \"ts\": 1733640000.0,",
+        "\"supply_mpa\": 0.88, \"return_mpa\": 0.42, \"valve_pct\": 42.0, \"pump_hz\": 32.0}"
+      ]
+    },
+    {
+      "event": "valve_cmd",
+      "id": "cmd-2001",
+      "data_lines": [
+        "{\"station\": \"城北一号换热站\", \"seq\": 2, \"ts\": 1733640005.0,",
+        "\"limit_version\": \"v2026.winter.01\", \"mode\": \"AUTO\",",
+        "\"supply_mpa\": 0.94, \"return_mpa\": 0.45, \"target_valve_pct\": 50.0, \"target_pump_hz\": 35.0}"
+      ]
+    },
+    {
+      "event": "valve_cmd",
+      "id": "cmd-2002",
+      "data_lines": [
+        "{\"station\": \"城北一号换热站\", \"seq\": 3, \"ts\": 1733640010.0,",
+        "\"limit_version\": \"v2026.winter.01\", \"mode\": \"AUTO\",",
+        "\"supply_mpa\": 1.42, \"return_mpa\": 0.44, \"target_valve_pct\": 68.0, \"target_pump_hz\": 42.0}"
+      ]
+    },
+    {
+      "event": "valve_cmd",
+      "id": "cmd-2003",
+      "data_lines": [
+        "{\"station\": \"城北一号换热站\", \"seq\": 4, \"ts\": 1733640016.0,",
+        "\"limit_version\": \"v2026.winter.01\", \"mode\": \"MAINTENANCE\",",
+        "\"reset_interlock\": true, \"supply_mpa\": 0.86, \"return_mpa\": 0.44,",
+        "\"target_valve_pct\": 45.0, \"target_pump_hz\": 30.0}"
+      ]
+    }
+  ]
+}

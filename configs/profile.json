@@ -1,0 +1,38 @@
+{
+  "runtime": {
+    "max_station_buffer_bytes": 65536,
+    "max_line_bytes": 8192,
+    "max_event_lines": 64,
+    "backpressure_high_water_ratio": 0.75,
+    "backpressure_low_water_ratio": 0.4,
+    "default_flush_timeout_ms": 5000
+  },
+  "safety_defaults": {
+    "version_id": "v2026.winter.01",
+    "revision": 1,
+    "max_supply_pressure_mpa": 1.25,
+    "min_return_pressure_mpa": 0.20,
+    "max_diff_pressure_mpa": 0.65,
+    "max_valve_step_pct": 18.0,
+    "max_valve_ramp_pct_per_sec": 6.0,
+    "max_pump_freq_hz": 50.0,
+    "min_pump_freq_hz": 18.0,
+    "max_pump_ramp_hz_per_sec": 4.5
+  },
+  "substations": [
+    {
+      "substation_id": "hx-north-01",
+      "display_name": "城北一号换热站",
+      "zone": "north-ring",
+      "initial_valve_pct": 42.0,
+      "initial_pump_hz": 32.0
+    },
+    {
+      "substation_id": "hx-east-04",
+      "display_name": "东区四号换热站",
+      "zone": "east-core",
+      "initial_valve_pct": 55.0,
+      "initial_pump_hz": 36.5
+    }
+  ]
+}

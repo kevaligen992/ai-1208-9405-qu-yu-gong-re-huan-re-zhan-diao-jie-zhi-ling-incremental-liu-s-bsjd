@@ -1,0 +1,13 @@
+[build-system]
+requires = []
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "district-heat-parser"
+version = "1.0.0"
+description = "Incremental SSE stream parser and over-pressure interlock protection for urban district heating substations"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+district-heat-parser = "district_heat_parser.cli:main"
