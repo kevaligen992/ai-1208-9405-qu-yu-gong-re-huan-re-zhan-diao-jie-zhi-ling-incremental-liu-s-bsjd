@@ -54,9 +54,6 @@ class SetpointProtocolFsm:
         self._bound_limit_version = active_limit.version_id
         self._bound_limit_revision = active_limit.revision
         self._interlock_latched = interlock_latched
-        self._seen_commands: dict[str, int] = {}
-        if last_command_id and last_seq > 0:
-            self._seen_commands[last_command_id] = last_seq
         self._frames_accepted = 0
         self._faults_emitted = 0
 
@@ -76,6 +73,16 @@ class SetpointProtocolFsm:
         if cleared_interlock:
             self._interlock_latched = False
         self._mode = target_mode
+
+    def advance_committed_cursor(self, seq: int, command_id: str) -> None:
+        """Advance the monotonic sequence cursor only after a durable commit.
+
+        Rejected directives never reach this method, so their sequence numbers
+        remain available for a subsequent valid command. Replays are intercepted
+        by the durable ledger before the FSM and therefore also bypass it.
+        """
+        self._last_seq = max(self._last_seq, int(seq))
+        self._last_command_id = command_id
 
     def process_frame(self, frame: SseFrame, active_limit: LimitVersion) -> FsmTransitionResult:
         """Parse and validate a single completed SseFrame under `active_limit`."""
@@ -281,30 +288,6 @@ class SetpointProtocolFsm:
         limit_version_id = str(payload.get("limit_version") or "").strip()
         reset_interlock = bool(payload.get("reset_interlock", False))
 
-        # Check idempotent retransmission of an already accepted command_id.
-        if command_id in self._seen_commands and self._seen_commands[command_id] == seq:
-            retransmitted = ValveCommandFrame(
-                substation_id=self._substation_id,
-                command_id=command_id,
-                station_name=station_name,
-                seq=seq,
-                event_ts=event_ts,
-                limit_version_id=limit_version_id or active_limit.version_id,
-                requested_mode=requested_mode,
-                supply_mpa=supply_mpa,
-                return_mpa=return_mpa,
-                target_valve_pct=target_valve_pct,
-                target_pump_hz=target_pump_hz,
-                reset_interlock=reset_interlock,
-                is_retransmission=True,
-            )
-            return FsmTransitionResult(
-                kind=FrameKind.VALVE_CMD,
-                command=retransmitted,
-                mode_before=mode_before,
-                mode_after=self._mode,
-            )
-
         if seq <= self._last_seq:
             self._faults_emitted += 1
             return FsmTransitionResult(
@@ -377,10 +360,13 @@ class SetpointProtocolFsm:
                 mode_after=self._mode,
             )
 
-        self._last_seq = seq
+        # NOTE: the sequence cursor is intentionally NOT advanced here. A frame
+        # may still be rejected by the downstream safety gate, and a rejected
+        # directive must not consume its sequence number. The cursor advances
+        # only when the runtime confirms a durable commit via
+        # `advance_committed_cursor`, so a later valid command can reuse the seq.
         self._last_command_id = command_id
         self._display_name = station_name
-        self._seen_commands[command_id] = seq
         self._frames_accepted += 1
 
         cmd = ValveCommandFrame(

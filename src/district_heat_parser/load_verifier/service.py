@@ -21,7 +21,6 @@ from district_heat_parser.load_verifier.contracts import (
     SplitPattern,
 )
 from district_heat_parser.pressure_lock import (
-    GateAction,
     PressureInterlockGate,
     PriorActuatorState,
 )
@@ -457,7 +456,7 @@ class LoadVerifierService:
                             has_prior_commit=True,
                         )
                         commands_out.append(dec.package.to_dict())
-                    elif dec.action != GateAction.DEDUPLICATED_PASS:
+                    else:
                         if dec.latch_interlock:
                             fsm.latch_overpressure_lock(dec.reason)
                         sink.record_fault(

@@ -117,7 +117,7 @@ class TestSetpointFsm(unittest.TestCase):
         assert r_nan.fault is not None
         self.assertEqual(r_nan.fault.code, FaultCode.MISSING_FIELD)
 
-    def test_sequence_regression_vs_idempotent_retransmission(self) -> None:
+    def test_sequence_regression_and_no_in_memory_retransmission_shortcut(self) -> None:
         lim = _make_limit()
         fsm = SetpointProtocolFsm("hx-01", "城北一号", lim)
 
@@ -136,17 +136,41 @@ class TestSetpointFsm(unittest.TestCase):
         assert r1.command is not None
         self.assertFalse(r1.command.is_retransmission)
 
-        # Exact same command_id + seq -> marked as retransmission for idempotent dedup.
+        # The FSM no longer keeps an in-memory retransmission shortcut and does
+        # not advance the sequence cursor until a durable commit is confirmed.
+        # A second frame with the same seq is therefore still parseable here;
+        # the runtime either intercepts it via the durable ledger (committed
+        # replay echo / sticky rejection) or, after a real commit, the cursor
+        # advances explicitly through advance_committed_cursor.
         r_dup = fsm.process_frame(_frame("valve_cmd", "cmd-5", payload), lim)
         self.assertEqual(r_dup.kind, FrameKind.VALVE_CMD)
-        assert r_dup.command is not None
-        self.assertTrue(r_dup.command.is_retransmission)
 
-        # Different command_id with seq <= last_seq -> SEQUENCE_REGRESSION fault.
+        # Once the commit is confirmed the cursor moves to seq 5, after which a
+        # lower seq is a deterministic sequence regression.
+        fsm.advance_committed_cursor(5, "cmd-5")
         r_reg = fsm.process_frame(_frame("valve_cmd", "cmd-4", {**payload, "seq": 4}), lim)
         self.assertEqual(r_reg.kind, FrameKind.FAULT)
         assert r_reg.fault is not None
         self.assertEqual(r_reg.fault.code, FaultCode.SEQUENCE_REGRESSION)
+
+    def test_rejected_frame_does_not_consume_sequence_number(self) -> None:
+        lim = _make_limit()
+        fsm = SetpointProtocolFsm("hx-01", "城北一号", lim)
+        payload = {
+            "seq": 5,
+            "ts": 100.0,
+            "limit_version": "v2026.winter.01",
+            "mode": "AUTO",
+            "supply_mpa": 0.94,
+            "return_mpa": 0.44,
+            "target_valve_pct": 45.0,
+            "target_pump_hz": 33.0,
+        }
+        fsm.process_frame(_frame("valve_cmd", "cmd-a", payload), lim)
+        # No commit happened: cursor stays at 0 and seq 5 remains reusable.
+        self.assertEqual(fsm.snapshot().last_seq, 0)
+        r_reuse = fsm.process_frame(_frame("valve_cmd", "cmd-b", payload), lim)
+        self.assertEqual(r_reuse.kind, FrameKind.VALVE_CMD)
 
     def test_stale_limit_version_rejected_after_policy_bump(self) -> None:
         lim1 = _make_limit("v2026.winter.01", 1)

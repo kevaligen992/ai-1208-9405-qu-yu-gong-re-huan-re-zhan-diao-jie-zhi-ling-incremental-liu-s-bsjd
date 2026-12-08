@@ -22,6 +22,8 @@ class GateAction(str, Enum):
 
     ALLOW_EARLY_TELEMETRY = "ALLOW_EARLY_TELEMETRY"
     ALLOW_COMMIT = "ALLOW_COMMIT"
+    # Retained for wire compatibility; idempotent retransmission is now
+    # adjudicated by the durable command ledger before reaching the gate.
     DEDUPLICATED_PASS = "DEDUPLICATED_PASS"
     TRIP_OVERPRESSURE_LOCK = "TRIP_OVERPRESSURE_LOCK"
     REJECT_RAMP_EXCEEDED = "REJECT_RAMP_EXCEEDED"
@@ -114,7 +116,6 @@ class GateMetrics:
 
     telemetry_allowed: int
     commands_allowed: int
-    deduplicated_passes: int
     overpressure_trips: int
     ramp_rejections: int
     stale_version_rejections: int
@@ -124,7 +125,6 @@ class GateMetrics:
         return {
             "telemetry_allowed": self.telemetry_allowed,
             "commands_allowed": self.commands_allowed,
-            "deduplicated_passes": self.deduplicated_passes,
             "overpressure_trips": self.overpressure_trips,
             "ramp_rejections": self.ramp_rejections,
             "stale_version_rejections": self.stale_version_rejections,

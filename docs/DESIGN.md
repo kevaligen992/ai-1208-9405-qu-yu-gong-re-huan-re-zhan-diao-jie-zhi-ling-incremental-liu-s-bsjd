@@ -36,6 +36,7 @@ Safety limits evolve during severe cold snaps when secondary-loop pressure ceili
 2. `setpoint_fsm` binds each parsed frame to the currently active `LimitVersion` snapshot and flags mismatches when an incoming command references an outdated version identifier.
 3. `pressure_lock` re-checks the active limit version at arbitration time, evaluates supply pressure ceiling, return pressure floor, supply-return differential pressure, and valve/pump ramp rates relative to the last committed setpoint stored in `heat_state_db`.
 4. When a winter emergency update bumps the active limit version, in-flight commands referencing superseded versions are isolated via `corrupt_sink` and recorded against the substation audit trail without halting subsequent valid frames.
+5. A durable `command_ledger` table records the final verdict (`COMMITTED`/`REJECTED`) and canonical payload fingerprint for every `(substation_id, command_id)`. The runtime pre-arbitrates each valve command against this ledger *before* the FSM sequence/version guards: exact replays echo the original package, changed payloads under a reused id raise `ERR_COMMAND_CONFLICT`, and safety rejections remain sticky across retries, restarts, and limit-version changes. All lookups are indexed point queries, keeping replay memory independent of history length.
 
 ## 4. Buffering & Fault Isolation
 

@@ -39,3 +39,14 @@ For active `LimitVersion` `L` and prior committed setpoint `P`:
 - SQLite database runs in `PRAGMA journal_mode=WAL` with `PRAGMA synchronous=NORMAL` and `PRAGMA foreign_keys=ON`.
 - Committed setpoints enforce uniqueness on `(substation_id, command_id)`. Retransmitted commands with identical `(substation_id, command_id)` return the existing committed package without double-applying ramp state.
 - Publishing a new `LimitVersion` requires matching `expected_revision`; mismatched revisions fail deterministically with a version conflict error.
+
+### 4.1 Durable Command Ledger Adjudication
+
+A durable `command_ledger` table (primary key `(substation_id, command_id)`, indexed by substation and state) is the single source of truth for idempotent retransmission. Every valve command is adjudicated from persisted ledger state and the canonical SHA-256 fingerprint of its original payload before the FSM sequence/version guards run, so verdicts survive restarts and limit-version changes and require no in-memory history.
+
+- **Rejected stays rejected.** A command that fails any safety gate is persisted with state `REJECTED` and its original fault code. Retransmitting the same `command_id` — even with a corrected, now-safe payload — deterministically returns the original rejection (`ERR_REJECTED_REPLAY` metadata) and can never enter `committed_setpoints`. A safety refusal cannot be washed away by retrying.
+- **Same id, changed payload is a conflict.** A `command_id` already in state `COMMITTED` that arrives with a different payload fingerprint is quarantined as `ERR_COMMAND_CONFLICT`. The old valve position is never echoed and the new payload is never applied; the original committed record remains authoritative.
+- **Exact retransmission echoes the original record.** A `COMMITTED` command replayed with an identical fingerprint returns the original committed package (`deduplicated=true`) regardless of process restart, limit-version change, or arbitrary byte re-splitting. It never advances the FSM sequence cursor, ramp state, or the current valve/pump position.
+- **Sticky verdicts supersede sequence and version guards.** Because ledger pre-arbitration runs first, a replayed historical command is never reported as `ERR_SEQUENCE_REGRESSION` after a restart or as `ERR_STALE_LIMIT_VERSION` after a policy bump; the ledger verdict wins.
+- **Bounded replay memory.** Ledger lookups and committed-record fetches are indexed point queries. Replaying any number of historical commands performs O(1) work per frame with no in-memory replay history, so batch-replay peak memory does not grow with committed history.
+- Payload fingerprints are deterministic across restarts and stream re-splitting: they cover substation id, command id, seq, mode, bound limit version, supply/return pressures, target valve/pump values, reset flag, and event timestamp under fixed numeric normalization.

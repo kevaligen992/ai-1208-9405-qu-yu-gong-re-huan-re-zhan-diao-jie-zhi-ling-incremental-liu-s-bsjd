@@ -33,7 +33,6 @@ class PressureInterlockGate:
         self._lock = threading.RLock()
         self._telemetry_allowed = 0
         self._commands_allowed = 0
-        self._deduplicated_passes = 0
         self._overpressure_trips = 0
         self._ramp_rejections = 0
         self._stale_version_rejections = 0
@@ -94,15 +93,6 @@ class PressureInterlockGate:
     ) -> GateDecision:
         """Validate a complete multi-line valve command against version, pressure, and ramp rules."""
         with self._lock:
-            if command.is_retransmission:
-                self._deduplicated_passes += 1
-                return GateDecision(
-                    action=GateAction.DEDUPLICATED_PASS,
-                    allowed=True,
-                    reason=f"Idempotent retransmission for command '{command.command_id}'",
-                    metrics_detail={"command_id": command.command_id, "seq": command.seq},
-                )
-
             # Re-verify limit version right before commit to reject stale in-flight directives.
             if command.limit_version_id != active_limit.version_id:
                 self._stale_version_rejections += 1
@@ -283,7 +273,6 @@ class PressureInterlockGate:
             return GateMetrics(
                 telemetry_allowed=self._telemetry_allowed,
                 commands_allowed=self._commands_allowed,
-                deduplicated_passes=self._deduplicated_passes,
                 overpressure_trips=self._overpressure_trips,
                 ramp_rejections=self._ramp_rejections,
                 stale_version_rejections=self._stale_version_rejections,

@@ -16,6 +16,13 @@ class DbErrorCode(str, Enum):
     INTEGRITY_VIOLATION = "DB_INTEGRITY_VIOLATION"
 
 
+class CommandLedgerState(str, Enum):
+    """Adjudication status of a command id in the durable command ledger."""
+
+    COMMITTED = "COMMITTED"
+    REJECTED = "REJECTED"
+
+
 class DbStorageError(Exception):
     """Base error raised by HeatStateStore operations."""
 
@@ -147,6 +154,44 @@ class CommitOutcome:
 
     record: CommittedSetpoint
     deduplicated: bool
+
+
+@dataclass(frozen=True)
+class CommandLedgerEntry:
+    """Durable adjudication record keyed by (substation_id, command_id).
+
+    The ledger is the single source of truth for idempotent retransmission
+    arbitration: it survives restarts and limit-version changes and records
+    both committed packages and safety-rejected directives together with the
+    canonical fingerprint of their original payload.
+    """
+
+    substation_id: str
+    command_id: str
+    seq: int
+    state: CommandLedgerState
+    payload_sha256: str
+    fault_code: str
+    detail: str
+    limit_version_id: str
+    limit_revision: int
+    created_at: float
+    updated_at: float
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "substation_id": self.substation_id,
+            "command_id": self.command_id,
+            "seq": self.seq,
+            "state": self.state.value,
+            "payload_sha256": self.payload_sha256,
+            "fault_code": self.fault_code,
+            "detail": self.detail,
+            "limit_version_id": self.limit_version_id,
+            "limit_revision": self.limit_revision,
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+        }
 
 
 @dataclass(frozen=True)

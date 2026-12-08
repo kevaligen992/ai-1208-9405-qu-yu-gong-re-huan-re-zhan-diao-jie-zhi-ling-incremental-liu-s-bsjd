@@ -12,6 +12,8 @@ from typing import Any
 
 from district_heat_parser.heat_state_db.contracts import (
     CommitOutcome,
+    CommandLedgerEntry,
+    CommandLedgerState,
     CommittedSetpoint,
     DbErrorCode,
     DbStorageError,
@@ -20,6 +22,35 @@ from district_heat_parser.heat_state_db.contracts import (
     SessionCheckpoint,
     VersionConflictError,
 )
+
+
+def canonical_command_fingerprint(
+    substation_id: str,
+    command_id: str,
+    seq: int,
+    mode: str,
+    limit_version_id: str,
+    supply_mpa: float,
+    return_mpa: float,
+    valve_pct: float,
+    pump_hz: float,
+    reset_interlock: bool = False,
+    event_ts: float = 0.0,
+) -> str:
+    """Compute the canonical SHA-256 identity of a command's original payload.
+
+    The fingerprint is deterministic across restarts and byte-stream
+    re-splitting: identical logical directives always hash to the same value,
+    while any payload change under the same command_id produces a different
+    identity and can therefore be detected as a conflict.
+    """
+    digest_input = (
+        f"{substation_id}|{command_id}|{int(seq)}|{mode}|{limit_version_id}|"
+        f"{float(supply_mpa):.4f}|{float(return_mpa):.4f}|"
+        f"{float(valve_pct):.3f}|{float(pump_hz):.3f}|"
+        f"{1 if reset_interlock else 0}|{float(event_ts):.3f}"
+    )
+    return hashlib.sha256(digest_input.encode("utf-8")).hexdigest()
 
 
 def default_limit_version() -> LimitVersion:
@@ -104,6 +135,24 @@ class HeatStateStore:
 
         CREATE INDEX IF NOT EXISTS idx_setpoints_station_seq
             ON committed_setpoints(substation_id, seq);
+
+        CREATE TABLE IF NOT EXISTS command_ledger (
+            substation_id TEXT NOT NULL,
+            command_id TEXT NOT NULL,
+            seq INTEGER NOT NULL,
+            state TEXT NOT NULL,
+            payload_sha256 TEXT NOT NULL,
+            fault_code TEXT NOT NULL,
+            detail TEXT NOT NULL,
+            limit_version_id TEXT NOT NULL,
+            limit_revision INTEGER NOT NULL,
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL,
+            PRIMARY KEY (substation_id, command_id)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_command_ledger_station_state
+            ON command_ledger(substation_id, state);
 
         CREATE TABLE IF NOT EXISTS session_checkpoints (
             substation_id TEXT PRIMARY KEY,
@@ -297,11 +346,18 @@ class HeatStateStore:
         """Persist a validated setpoint package idempotently on (substation_id, command_id)."""
         diff_mpa = round(supply_mpa - return_mpa, 6)
         now = time.time()
-        digest_input = (
-            f"{substation_id}|{command_id}|{seq}|{mode}|{limit_version_id}|"
-            f"{supply_mpa:.4f}|{return_mpa:.4f}|{valve_pct:.3f}|{pump_hz:.3f}"
+        payload_sha = canonical_command_fingerprint(
+            substation_id=substation_id,
+            command_id=command_id,
+            seq=seq,
+            mode=mode,
+            limit_version_id=limit_version_id,
+            supply_mpa=supply_mpa,
+            return_mpa=return_mpa,
+            valve_pct=valve_pct,
+            pump_hz=pump_hz,
+            event_ts=event_ts,
         )
-        payload_sha = hashlib.sha256(digest_input.encode("utf-8")).hexdigest()
 
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE;")
@@ -341,6 +397,30 @@ class HeatStateStore:
                         event_ts,
                         now,
                         payload_sha,
+                    ),
+                )
+                # Durable ledger adjudication: the command id is now COMMITTED with
+                # its original payload identity. A prior REJECTED row must never be
+                # overwritten, so the upsert only fills absent ledger entries.
+                self._conn.execute(
+                    """
+                    INSERT INTO command_ledger (
+                        substation_id, command_id, seq, state, payload_sha256,
+                        fault_code, detail, limit_version_id, limit_revision,
+                        created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, '', '', ?, ?, ?, ?)
+                    ON CONFLICT(substation_id, command_id) DO NOTHING
+                    """,
+                    (
+                        substation_id,
+                        command_id,
+                        seq,
+                        CommandLedgerState.COMMITTED.value,
+                        payload_sha,
+                        limit_version_id,
+                        limit_revision,
+                        now,
+                        now,
                     ),
                 )
                 self._conn.execute("COMMIT;")
@@ -394,6 +474,112 @@ class HeatStateStore:
                 (substation_id, max(1, int(limit))),
             ).fetchall()
             return [self._row_to_setpoint(r) for r in rows]
+
+    def get_command_ledger_entry(
+        self,
+        substation_id: str,
+        command_id: str,
+    ) -> CommandLedgerEntry | None:
+        """Point-index lookup of the durable adjudication state for a command id."""
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT * FROM command_ledger
+                WHERE substation_id = ? AND command_id = ?
+                """,
+                (substation_id, command_id),
+            ).fetchone()
+            return self._row_to_ledger_entry(row) if row is not None else None
+
+    def record_command_rejection(
+        self,
+        substation_id: str,
+        command_id: str,
+        seq: int,
+        payload_sha256: str,
+        fault_code: str,
+        detail: str,
+        limit_version_id: str,
+        limit_revision: int,
+    ) -> CommandLedgerEntry:
+        """Persist a safety rejection so retries remain rejected across restarts.
+
+        A rejection is recorded exactly once per command id: repeated identical
+        retransmissions return the stored verdict rather than creating new rows,
+        keeping replay memory and table growth independent of replay length.
+        A command id that has already committed can never be downgraded.
+        """
+        now = time.time()
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE;")
+            try:
+                existing = self._conn.execute(
+                    """
+                    SELECT * FROM command_ledger
+                    WHERE substation_id = ? AND command_id = ?
+                    """,
+                    (substation_id, command_id),
+                ).fetchone()
+                if existing is not None:
+                    self._conn.execute("COMMIT;")
+                    return self._row_to_ledger_entry(existing)
+
+                self._conn.execute(
+                    """
+                    INSERT INTO command_ledger (
+                        substation_id, command_id, seq, state, payload_sha256,
+                        fault_code, detail, limit_version_id, limit_revision,
+                        created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        substation_id,
+                        command_id,
+                        int(seq),
+                        CommandLedgerState.REJECTED.value,
+                        payload_sha256,
+                        fault_code,
+                        detail,
+                        limit_version_id,
+                        int(limit_revision),
+                        now,
+                        now,
+                    ),
+                )
+                self._conn.execute("COMMIT;")
+                return CommandLedgerEntry(
+                    substation_id=substation_id,
+                    command_id=command_id,
+                    seq=int(seq),
+                    state=CommandLedgerState.REJECTED,
+                    payload_sha256=payload_sha256,
+                    fault_code=fault_code,
+                    detail=detail,
+                    limit_version_id=limit_version_id,
+                    limit_revision=int(limit_revision),
+                    created_at=now,
+                    updated_at=now,
+                )
+            except Exception:
+                if self._conn.in_transaction:
+                    self._conn.execute("ROLLBACK;")
+                raise
+
+    def get_committed_setpoint_by_command_id(
+        self,
+        substation_id: str,
+        command_id: str,
+    ) -> CommittedSetpoint | None:
+        """Index lookup of one committed setpoint by idempotency key."""
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT * FROM committed_setpoints
+                WHERE substation_id = ? AND command_id = ?
+                """,
+                (substation_id, command_id),
+            ).fetchone()
+            return self._row_to_setpoint(row) if row is not None else None
 
     def save_checkpoint(self, checkpoint: SessionCheckpoint) -> None:
         """Upsert substation stream session checkpoint atomically."""
@@ -589,4 +775,25 @@ class HeatStateStore:
             event_ts=float(row["event_ts"]),
             committed_at=float(row["committed_at"]),
             payload_sha256=str(row["payload_sha256"]),
+        )
+
+    @staticmethod
+    def _row_to_ledger_entry(row: sqlite3.Row) -> CommandLedgerEntry:
+        state_raw = str(row["state"])
+        try:
+            state = CommandLedgerState(state_raw)
+        except ValueError:
+            state = CommandLedgerState.REJECTED
+        return CommandLedgerEntry(
+            substation_id=str(row["substation_id"]),
+            command_id=str(row["command_id"]),
+            seq=int(row["seq"]),
+            state=state,
+            payload_sha256=str(row["payload_sha256"]),
+            fault_code=str(row["fault_code"]),
+            detail=str(row["detail"]),
+            limit_version_id=str(row["limit_version_id"]),
+            limit_revision=int(row["limit_revision"]),
+            created_at=float(row["created_at"]),
+            updated_at=float(row["updated_at"]),
         )

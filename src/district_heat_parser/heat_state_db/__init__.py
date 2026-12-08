@@ -2,6 +2,8 @@
 
 from district_heat_parser.heat_state_db.contracts import (
     CommitOutcome,
+    CommandLedgerEntry,
+    CommandLedgerState,
     CommittedSetpoint,
     DbErrorCode,
     DbStorageError,
@@ -10,10 +12,15 @@ from district_heat_parser.heat_state_db.contracts import (
     SessionCheckpoint,
     VersionConflictError,
 )
-from district_heat_parser.heat_state_db.service import HeatStateStore
+from district_heat_parser.heat_state_db.service import (
+    HeatStateStore,
+    canonical_command_fingerprint,
+)
 
 __all__ = [
     "CommitOutcome",
+    "CommandLedgerEntry",
+    "CommandLedgerState",
     "CommittedSetpoint",
     "DbErrorCode",
     "DbStorageError",
@@ -22,4 +29,5 @@ __all__ = [
     "QuarantineAuditRecord",
     "SessionCheckpoint",
     "VersionConflictError",
+    "canonical_command_fingerprint",
 ]
